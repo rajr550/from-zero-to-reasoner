@@ -36,18 +36,19 @@ class Policy(nn.Module):
 
 
 def run_episode(env, policy):
-    """Plays one episode; returns per-step log-probs and rewards."""
+    """Plays one episode; returns per-step log-probs, rewards, and states."""
     obs, _ = env.reset()
-    log_probs, rewards = [], []
+    log_probs, rewards, states = [], [], []
     done = False
     while not done:
+        states.append(obs)
         dist = policy(torch.as_tensor(obs, dtype=torch.float32))
         action = dist.sample()
         log_probs.append(dist.log_prob(action))
         obs, reward, terminated, truncated, _ = env.step(action.item())
         rewards.append(reward)
         done = terminated or truncated
-    return torch.stack(log_probs), rewards
+    return torch.stack(log_probs), rewards, np.array(states)
 
 
 def discounted_returns(rewards, gamma):
@@ -56,7 +57,7 @@ def discounted_returns(rewards, gamma):
     for r in reversed(rewards):
         g = r + gamma * g
         returns.append(g)
-    return torch.tensor(returns[::-1], dtype=torch.float32)
+    return torch.tensor(list(reversed(returns)), dtype=torch.float32)
 
 
 def main():
@@ -76,17 +77,30 @@ def main():
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
 
     # TODO 2 (baseline): create a value network V(s) and its own optimiser here.
+    value_net = nn.Sequential(
+        nn.Linear(4, 64),
+        nn.Tanh(),
+        nn.Linear(64, 1)
+    )
+    value_opt = torch.optim.Adam(value_net.parameters(), lr=args.lr)
 
     lengths = []
     for ep in range(args.episodes):
-        log_probs, rewards = run_episode(env, policy)
+        log_probs, rewards, states = run_episode(env, policy)
         returns = discounted_returns(rewards, args.gamma)
 
         if args.baseline:
             # TODO 1: replace this line with advantages = returns - V(s_t).
             #         You will need run_episode to also return the visited states.
+            states_tensor = torch.as_tensor(states, dtype=torch.float32)
+            values = value_net(states_tensor).squeeze(-1)
+            advantages = returns - values.detach()
+            
             # TODO 3: fit V(s) to the returns with an MSE loss each episode.
-            raise NotImplementedError("Finish TODOs 1-3 to enable --baseline")
+            val_loss = nn.MSELoss()(values, returns)
+            value_opt.zero_grad()
+            val_loss.backward()
+            value_opt.step()
         else:
             # Normalising returns is a crude baseline; try removing it and compare.
             advantages = (returns - returns.mean()) / (returns.std() + 1e-8)
